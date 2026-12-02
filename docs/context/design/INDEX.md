@@ -16,3 +16,4 @@
 | [2026-11-19-banner-match-by-member](db/2026-11-19-banner-match-by-member.md) | 제안 | target_users 를 없애고 users 에 age_group·gender 를 추가해 /banners/match 는 @MemberId 회원으로 매칭하며 노출·클릭의 target_user_id 컬럼에는 회원 ID 를 담는다 |
 | [2026-11-22-ad-pipeline-kafka-clickhouse](db/2026-11-22-ad-pipeline-kafka-clickhouse.md) | 제안 | 클릭은 DB 없이 Kafka로 보내고 집계는 ClickHouse MV, 원본은 S3, 확정은 매일 03:00 재계산으로 맞추며 Redis는 추가하지 않는다 |
 | [2026-11-22-banner-request-id-and-outbox](db/2026-11-22-banner-request-id-and-outbox.md) | 제안 | 배너 요청마다 X-Request-Id를 받아 유니크 표로 한 번만 차감하고, 노출 발행은 같은 트랜잭션의 outbox 행을 릴레이가 Kafka로 보낸다 |
+| [2026-12-02-banner-confirm-before-charge](db/2026-12-02-banner-confirm-before-charge.md) | 제안 | 배너 과금을 요청 때가 아니라 화면 확인 때 하고 확인 API 를 따로 둬서, 본 광고만 차감하고 노출 ID 를 확인 때 검사한다 |

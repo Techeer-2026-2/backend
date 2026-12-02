@@ -1,6 +1,5 @@
 package com.techeer.backend.domain.banner;
 
-import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -9,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.jayway.jsonpath.JsonPath;
 import com.techeer.backend.TestcontainersConfiguration;
+import com.techeer.backend.domain.banner.service.BannerService;
 import com.techeer.backend.domain.campaign.entity.Campaign;
 import com.techeer.backend.domain.campaign.entity.CampaignStatus;
 import com.techeer.backend.domain.campaign.repository.CampaignRepository;
@@ -19,17 +19,18 @@ import com.techeer.backend.domain.stats.entity.CampaignStats;
 import com.techeer.backend.domain.stats.repository.CampaignStatsRepository;
 import com.techeer.backend.domain.user.entity.User;
 import com.techeer.backend.domain.user.repository.UserRepository;
-import com.techeer.backend.domain.banner.service.BannerService;
+import com.techeer.backend.global.exception.BusinessException;
+import com.techeer.backend.global.exception.ErrorCode;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -38,12 +39,13 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.RequestBuilder;
 
 /**
- * GET /api/v1/banners/match 를 실제 PostgreSQL(Testcontainers)에 붙여 검증한다.
+ * 배너 매칭(GET /api/v1/banners/match)과 노출 확인(POST .../confirm)을 실제 PostgreSQL(Testcontainers)에 붙여 검증한다.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -87,12 +89,13 @@ class BannerApiIntegrationTest {
         clickEventRepository.deleteAll();
         campaignStatsRepository.deleteAll();
         adImpressionRepository.deleteAll();
+        jdbcTemplate.update("DELETE FROM banner_requests");
         campaignRepository.deleteAll();
         userRepository.deleteAll();
     }
 
     @Test
-    @DisplayName("연령대가 맞는 진행 중 캠페인을 배너로 돌려주고 노출을 기록한다")
+    @DisplayName("연령대가 맞는 진행 중 캠페인을 배너로 돌려주되, 확인 전에는 노출을 기록하지 않는다")
     void matchesActiveCampaignByAgeGroup() throws Exception {
         User user = saveUser(AGE_20S);
         Campaign campaign = saveCampaign(AGE_20S, CampaignStatus.ACTIVE, daysFromNow(-1), daysFromNow(1));
@@ -103,29 +106,54 @@ class BannerApiIntegrationTest {
                 .andExpect(jsonPath("$.title").value(campaign.getTitle()))
                 .andExpect(jsonPath("$.linkUrl").value(campaign.getLinkUrl()))
                 .andReturn().getResponse().getContentAsString();
-
         String notificationId = JsonPath.read(responseBody, "$.notificationId");
+
+        assertThat(adImpressionRepository.count()).isZero();
+        assertThat(campaignRepository.findById(campaign.getCampaignId()).orElseThrow().getSpentTotal()).isZero();
+
+        confirm(user.getUserId(), notificationId).andExpect(status().isOk());
+
         AdImpression impression = adImpressionRepository.findById(notificationId).orElseThrow();
         assertThat(impression.getCampaignId()).isEqualTo(campaign.getCampaignId());
         assertThat(impression.getUserId()).isEqualTo(user.getUserId());
-
         CampaignStats stats = campaignStatsRepository.findById(campaign.getCampaignId()).orElseThrow();
         assertThat(stats.getSentCount()).isEqualTo(1);
         assertThat(stats.getClickCount()).isZero();
     }
 
     @Test
-    @DisplayName("노출마다 새 notificationId 가 발급되고 노출 수가 누적된다")
-    void eachMatchIsANewImpression() throws Exception {
+    @DisplayName("매칭마다 새 notificationId 가 발급되고, 확인한 노출만 노출 수가 된다")
+    void eachMatchIsANewImpressionAndOnlyConfirmedOnesCount() throws Exception {
         User user = saveUser(AGE_20S);
         Campaign campaign = saveCampaign(AGE_20S, CampaignStatus.ACTIVE, daysFromNow(-1), daysFromNow(1));
 
-        mockMvc.perform(matchRequest(user.getUserId())).andExpect(status().isOk());
-        mockMvc.perform(matchRequest(user.getUserId())).andExpect(status().isOk());
+        String first = notificationIdOf(mockMvc.perform(matchRequest(user.getUserId()))
+                .andExpect(status().isOk()).andReturn());
+        String second = notificationIdOf(mockMvc.perform(matchRequest(user.getUserId()))
+                .andExpect(status().isOk()).andReturn());
+        assertThat(first).isNotEqualTo(second);
+        assertThat(adImpressionRepository.count()).isZero();
 
-        assertThat(adImpressionRepository.count()).isEqualTo(2);
+        confirm(user.getUserId(), first).andExpect(status().isOk());
+        assertThat(adImpressionRepository.count()).isEqualTo(1);
         assertThat(campaignStatsRepository.findById(campaign.getCampaignId()).orElseThrow().getSentCount())
-                .isEqualTo(2);
+                .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("같은 요청 ID 로 다시 매칭하면 같은 노출 ID 를 받고 예산은 한 번도 깎이지 않는다")
+    void sameRequestIdReturnsSameNotificationWithoutCharge() throws Exception {
+        User user = saveUser(AGE_20S);
+        Campaign campaign = saveCampaign(AGE_20S, CampaignStatus.ACTIVE, daysFromNow(-1), daysFromNow(1));
+        String requestId = UUID.randomUUID().toString();
+
+        String first = notificationIdOf(mockMvc.perform(matchRequest(user.getUserId(), requestId))
+                .andExpect(status().isOk()).andReturn());
+        String retry = notificationIdOf(mockMvc.perform(matchRequest(user.getUserId(), requestId))
+                .andExpect(status().isOk()).andReturn());
+
+        assertThat(retry).isEqualTo(first);
+        assertThat(campaignRepository.findById(campaign.getCampaignId()).orElseThrow().getSpentTotal()).isZero();
     }
 
     @Test
@@ -156,14 +184,14 @@ class BannerApiIntegrationTest {
     }
 
     @Test
-    @DisplayName("배너 응답의 notificationId 로 클릭을 기록할 수 있다")
-    void matchedBannerCanBeClicked() throws Exception {
+    @DisplayName("확인한 배너의 notificationId 로 클릭을 기록할 수 있다")
+    void confirmedBannerCanBeClicked() throws Exception {
         User user = saveUser(AGE_20S);
         Campaign campaign = saveCampaign(AGE_20S, CampaignStatus.ACTIVE, daysFromNow(-1), daysFromNow(1));
 
-        String responseBody = mockMvc.perform(matchRequest(user.getUserId()))
-                .andReturn().getResponse().getContentAsString();
-        String notificationId = JsonPath.read(responseBody, "$.notificationId");
+        String notificationId = notificationIdOf(mockMvc.perform(matchRequest(user.getUserId()))
+                .andReturn());
+        confirm(user.getUserId(), notificationId).andExpect(status().isOk());
 
         mockMvc.perform(post("/api/v1/clicks")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -174,6 +202,19 @@ class BannerApiIntegrationTest {
         assertThat(stats.getSentCount()).isEqualTo(1);
         // 클릭은 요청 경로에서 DB 집계를 하지 않고 Kafka 로 보낸다. 집계는 ClickHouse 와 재계산이 맡는다.
         assertThat(stats.getClickCount()).isZero();
+    }
+
+    @Test
+    @DisplayName("확인하지 않은 배너는 클릭을 기록할 수 없다 (노출 기록이 없으므로 404)")
+    void unconfirmedBannerCannotBeClicked() throws Exception {
+        User user = saveUser(AGE_20S);
+        saveCampaign(AGE_20S, CampaignStatus.ACTIVE, daysFromNow(-1), daysFromNow(1));
+        String notificationId = notificationIdOf(mockMvc.perform(matchRequest(user.getUserId())).andReturn());
+
+        mockMvc.perform(post("/api/v1/clicks")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"notificationId\": \"" + notificationId + "\"}"))
+                .andExpect(status().isNotFound());
     }
 
     @Test
@@ -230,14 +271,22 @@ class BannerApiIntegrationTest {
     }
 
     @Test
-    @DisplayName("노출마다 경쟁 입찰가로 차감액을 정해 기록하고 예산에서 뺀다")
-    void chargesBySecondBidAndDeductsBudget() throws Exception {
+    @DisplayName("확인할 때 경쟁 입찰가로 차감액을 정해 기록하고 예산에서 뺀다")
+    void chargesBySecondBidWhenConfirmed() throws Exception {
         User user = saveUser(AGE_20S);
         Campaign high = saveBidCampaign(AGE_20S, 100_000, 50);
         Campaign low = saveBidCampaign(AGE_20S, 100_000, 30);
 
+        List<String> notificationIds = new ArrayList<>();
         for (int i = 0; i < 40; i++) {
-            mockMvc.perform(matchRequest(user.getUserId())).andExpect(status().isOk());
+            notificationIds.add(notificationIdOf(mockMvc.perform(matchRequest(user.getUserId()))
+                    .andExpect(status().isOk()).andReturn()));
+        }
+        assertThat(campaignRepository.findById(high.getCampaignId()).orElseThrow().getSpentTotal()).isZero();
+        assertThat(campaignRepository.findById(low.getCampaignId()).orElseThrow().getSpentTotal()).isZero();
+
+        for (String notificationId : notificationIds) {
+            confirm(user.getUserId(), notificationId).andExpect(status().isOk());
         }
 
         List<AdImpression> impressions = adImpressionRepository.findAll();
@@ -258,45 +307,116 @@ class BannerApiIntegrationTest {
     }
 
     @Test
-    @DisplayName("예산이 이번 차감액보다 적게 남은 캠페인은 노출하지 않는다")
-    void skipsCampaignWithoutEnoughBudget() throws Exception {
+    @DisplayName("같은 노출을 여러 번 확인해도 한 번만 차감하고 한 번만 기록한다")
+    void confirmingTwiceChargesOnce() throws Exception {
         User user = saveUser(AGE_20S);
-        Campaign exhausted = saveBidCampaign(AGE_20S, 100, 50);
-        jdbcTemplate.update("UPDATE campaigns SET spent_total = 60 WHERE campaign_id = ?", exhausted.getCampaignId());
+        Campaign campaign = saveCampaign(AGE_20S, CampaignStatus.ACTIVE, daysFromNow(-1), daysFromNow(1));
+        String notificationId = notificationIdOf(mockMvc.perform(matchRequest(user.getUserId())).andReturn());
 
-        // 남은 예산 40 < 차감액 50 이라 후보에서 빠지고, 다른 후보가 없으니 204
-        mockMvc.perform(matchRequest(user.getUserId())).andExpect(status().isNoContent());
+        confirm(user.getUserId(), notificationId).andExpect(status().isOk());
+        confirm(user.getUserId(), notificationId).andExpect(status().isOk());
 
-        // 입찰가가 더 높은 경쟁자가 있어도 exhausted 의 차감액은 자기 입찰가(50)라 여전히 노출할 수 없다
-        Campaign other = saveBidCampaign(AGE_20S, 100_000, 60);
-        mockMvc.perform(matchRequest(user.getUserId()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.campaignId").value(other.getCampaignId()));
-        assertThat(campaignRepository.findById(exhausted.getCampaignId()).orElseThrow().getSpentTotal()).isEqualTo(60);
+        assertThat(adImpressionRepository.count()).isEqualTo(1);
+        assertThat(campaignRepository.findById(campaign.getCampaignId()).orElseThrow().getSpentTotal()).isEqualTo(50);
+        assertThat(campaignStatsRepository.findById(campaign.getCampaignId()).orElseThrow().getSentCount())
+                .isEqualTo(1);
     }
 
     @Test
-    @DisplayName("동시에 매칭 요청이 와도 예산을 넘겨 차감하지 않는다")
+    @DisplayName("다른 회원의 노출은 확인할 수 없고 404 이며, 예산도 노출도 바뀌지 않는다")
+    void anotherMembersImpressionCannotBeConfirmed() throws Exception {
+        User owner = saveUser(AGE_20S);
+        User stranger = saveUser(AGE_20S);
+        Campaign campaign = saveCampaign(AGE_20S, CampaignStatus.ACTIVE, daysFromNow(-1), daysFromNow(1));
+        String notificationId = notificationIdOf(mockMvc.perform(matchRequest(owner.getUserId())).andReturn());
+
+        confirm(stranger.getUserId(), notificationId)
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("IMPRESSION_NOT_FOUND"));
+
+        assertThat(adImpressionRepository.count()).isZero();
+        assertThat(campaignRepository.findById(campaign.getCampaignId()).orElseThrow().getSpentTotal()).isZero();
+    }
+
+    @Test
+    @DisplayName("없는 notificationId 를 확인하면 404 를 돌려준다")
+    void unknownNotificationIdIsNotFound() throws Exception {
+        User user = saveUser(AGE_20S);
+
+        confirm(user.getUserId(), UUID.randomUUID().toString())
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("IMPRESSION_NOT_FOUND"));
+    }
+
+    @Test
+    @DisplayName("확인할 때 예산이 모자라면 409 이고 노출을 남기지 않으며, 다시 확인해도 409 다")
+    void confirmFailsWhenBudgetRunsOutAfterMatch() throws Exception {
+        User user = saveUser(AGE_20S);
+        Campaign campaign = saveBidCampaign(AGE_20S, 100, 50);
+        String notificationId = notificationIdOf(mockMvc.perform(matchRequest(user.getUserId())).andReturn());
+        // 매칭 뒤 다른 광고가 예산을 먼저 써서 남은 예산(40)이 차감액(50)보다 작아진 상황
+        jdbcTemplate.update("UPDATE campaigns SET spent_total = 60 WHERE campaign_id = ?", campaign.getCampaignId());
+
+        confirm(user.getUserId(), notificationId)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("BANNER_NOT_CONFIRMABLE"));
+        confirm(user.getUserId(), notificationId)
+                .andExpect(status().isConflict());
+
+        assertThat(adImpressionRepository.count()).isZero();
+        assertThat(campaignRepository.findById(campaign.getCampaignId()).orElseThrow().getSpentTotal()).isEqualTo(60);
+    }
+
+    @Test
+    @DisplayName("매칭 뒤 캠페인이 중지되면 확인은 409 이고 차감하지 않는다")
+    void confirmFailsWhenCampaignPausedAfterMatch() throws Exception {
+        User user = saveUser(AGE_20S);
+        Campaign campaign = saveCampaign(AGE_20S, CampaignStatus.ACTIVE, daysFromNow(-1), daysFromNow(1));
+        String notificationId = notificationIdOf(mockMvc.perform(matchRequest(user.getUserId())).andReturn());
+        jdbcTemplate.update("UPDATE campaigns SET status = 'PAUSED' WHERE campaign_id = ?", campaign.getCampaignId());
+
+        confirm(user.getUserId(), notificationId)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("BANNER_NOT_CONFIRMABLE"));
+
+        assertThat(adImpressionRepository.count()).isZero();
+        assertThat(campaignRepository.findById(campaign.getCampaignId()).orElseThrow().getSpentTotal()).isZero();
+    }
+
+    @Test
+    @DisplayName("동시에 매칭 뒤 동시에 확인해도 예산을 넘겨 차감하지 않는다")
     void doesNotOverspendUnderConcurrency() throws Exception {
         User user = saveUser(AGE_20S);
-        Campaign campaign = saveBidCampaign(AGE_20S, 500, 50); // 정확히 10번 노출할 예산
-
+        Campaign campaign = saveBidCampaign(AGE_20S, 500, 50); // 정확히 10번 확인할 예산
         int requests = 30;
+
+        List<String> notificationIds = new ArrayList<>();
+        for (int i = 0; i < requests; i++) {
+            notificationIds.add(bannerService.matchBanner(user.getUserId(), UUID.randomUUID().toString())
+                    .orElseThrow().notificationId());
+        }
+
         ExecutorService pool = Executors.newFixedThreadPool(10);
         CountDownLatch start = new CountDownLatch(1);
         List<Future<Boolean>> results = new ArrayList<>();
-        for (int i = 0; i < requests; i++) {
+        for (String notificationId : notificationIds) {
             results.add(pool.submit(() -> {
                 start.await();
-                return bannerService.matchBanner(user.getUserId(), UUID.randomUUID().toString()).isPresent();
+                try {
+                    bannerService.confirmImpression(user.getUserId(), notificationId);
+                    return true;
+                } catch (BusinessException e) {
+                    assertThat(e.getErrorCode()).isEqualTo(ErrorCode.BANNER_NOT_CONFIRMABLE);
+                    return false;
+                }
             }));
         }
-        long shown = 0;
+        long confirmed = 0;
         try {
             start.countDown();
             for (Future<Boolean> result : results) {
                 if (result.get(30, TimeUnit.SECONDS)) {
-                    shown++;
+                    confirmed++;
                 }
             }
         } finally {
@@ -306,7 +426,7 @@ class BannerApiIntegrationTest {
             pool.awaitTermination(30, TimeUnit.SECONDS);
         }
 
-        assertThat(shown).isEqualTo(10);
+        assertThat(confirmed).isEqualTo(10);
         assertThat(adImpressionRepository.count()).isEqualTo(10);
         assertThat(campaignRepository.findById(campaign.getCampaignId()).orElseThrow().getSpentTotal()).isEqualTo(500);
     }
@@ -321,6 +441,16 @@ class BannerApiIntegrationTest {
         mockMvc.perform(matchRequest(user.getUserId()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.campaignId").value(campaign.getCampaignId()));
+    }
+
+    private String notificationIdOf(org.springframework.test.web.servlet.MvcResult result) throws Exception {
+        return JsonPath.read(result.getResponse().getContentAsString(), "$.notificationId");
+    }
+
+    private org.springframework.test.web.servlet.ResultActions confirm(Long memberId, String notificationId)
+            throws Exception {
+        return mockMvc.perform(post("/api/v1/banners/impressions/" + notificationId + "/confirm")
+                .header("X-Member-Id", String.valueOf(memberId)));
     }
 
     private Campaign saveBidCampaign(String ageGroup, long totalBudget, long bidPrice) {
@@ -389,6 +519,12 @@ class BannerApiIntegrationTest {
     }
 
     private RequestBuilder matchRequest(Long memberId) {
-        return get("/api/v1/banners/match").header("X-Member-Id", String.valueOf(memberId)).header("X-Request-Id", UUID.randomUUID().toString());
+        return matchRequest(memberId, UUID.randomUUID().toString());
+    }
+
+    private RequestBuilder matchRequest(Long memberId, String requestId) {
+        return get("/api/v1/banners/match")
+                .header("X-Member-Id", String.valueOf(memberId))
+                .header("X-Request-Id", requestId);
     }
 }
