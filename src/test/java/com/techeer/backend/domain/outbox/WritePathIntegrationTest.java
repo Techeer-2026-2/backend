@@ -133,6 +133,7 @@ class WritePathIntegrationTest {
 
         BannerResponse banner = bannerService.matchBanner(user.getUserId(), UUID.randomUUID().toString())
                 .orElseThrow();
+        bannerService.confirmImpression(user.getUserId(), banner.notificationId());
         outboxRelay.relay();
 
         JsonNode message = awaitRecord("ad-impressed",
@@ -151,6 +152,7 @@ class WritePathIntegrationTest {
         User user = saveUser();
         BannerResponse banner = bannerService.matchBanner(user.getUserId(), UUID.randomUUID().toString())
                 .orElseThrow();
+        bannerService.confirmImpression(user.getUserId(), banner.notificationId());
 
         mockMvc.perform(post("/api/v1/clicks").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"notificationId\": \"" + banner.notificationId() + "\"}"))
@@ -163,7 +165,7 @@ class WritePathIntegrationTest {
     }
 
     @Test
-    void 같은_요청_ID_로_다시_오면_노출과_아웃박스는_한_번만_생긴다() {
+    void 같은_요청_ID_로_다시_와도_노출과_아웃박스는_확인_때_한_번만_생긴다() {
         saveCampaign();
         User user = saveUser();
         String requestId = UUID.randomUUID().toString();
@@ -172,9 +174,15 @@ class WritePathIntegrationTest {
         BannerResponse retry = bannerService.matchBanner(user.getUserId(), requestId).orElseThrow();
 
         assertThat(retry.notificationId()).isEqualTo(first.notificationId());
+        assertThat(adImpressionRepository.count()).isZero();
+        assertThat(outboxEventRepository.count()).isZero();
+        assertThat(bannerRequestRepository.count()).isEqualTo(1);
+
+        bannerService.confirmImpression(user.getUserId(), first.notificationId());
+        bannerService.confirmImpression(user.getUserId(), first.notificationId());
+
         assertThat(adImpressionRepository.count()).isEqualTo(1);
         assertThat(outboxEventRepository.count()).isEqualTo(1);
-        assertThat(bannerRequestRepository.count()).isEqualTo(1);
     }
 
     private Campaign saveCampaign() {
