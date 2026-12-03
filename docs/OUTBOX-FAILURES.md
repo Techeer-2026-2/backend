@@ -3,7 +3,8 @@
 ## 배포
 
 새 애플리케이션 시작 전에 PostgreSQL에 `docs/sql/ad-pipeline/007_outbox_failure.sql`을 적용한다.
-기존 데이터는 유지하며 두 nullable 컬럼을 추가한다. 반복 적용할 수 있다.
+기존 데이터는 유지하며 두 nullable 컬럼을 추가하고 `outbox_status_check`가 FAILED를 허용하도록 확장한다.
+기존 CHECK가 없는 SQL 생성 DB와 Hibernate가 만든 CHECK가 있는 DB 모두 적용 가능하며, 반복 적용할 수 있다.
 실패 사유는 `INVALID_JSON`, `MISSING_CAMPAIGN_ID`, `INVALID_CAMPAIGN_ID`이다.
 서버가 만드는 `campaign_id`는 양의 정수다.
 

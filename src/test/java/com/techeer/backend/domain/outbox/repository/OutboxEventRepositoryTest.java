@@ -21,6 +21,8 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
@@ -146,8 +148,9 @@ class OutboxEventRepositoryTest {
         assertThat(outboxEventRepository.findById(published.getOutboxId())).isEmpty();
     }
 
-    @Test
-    void 기존_스키마에_SQL을_두_번_적용해도_기존_행이_보존된다() throws SQLException {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 기존_스키마에_SQL을_두_번_적용해도_기존_행이_보존된다(boolean hasStatusCheck) throws SQLException {
         // Hibernate가 사용하는 스키마를 변경하지 않고, 독립된 스키마에서 기존 배포 SQL부터 검증한다.
         try (Connection connection = jdbc.getDataSource().getConnection()) {
             connection.setAutoCommit(false);
@@ -157,6 +160,12 @@ class OutboxEventRepositoryTest {
                 isolated.execute("SET LOCAL search_path TO outbox_migration_test");
                 new ResourceDatabasePopulator(new FileSystemResource("docs/sql/ad-pipeline/002_outbox.sql"))
                         .populate(connection);
+                if (hasStatusCheck) {
+                    isolated.execute("""
+                            ALTER TABLE outbox ADD CONSTRAINT outbox_status_check
+                            CHECK (status IN ('PENDING', 'PUBLISHED'))
+                            """);
+                }
                 isolated.update("""
                         INSERT INTO outbox (event_type, notification_id, payload, status, created_at)
                         VALUES ('AD_IMPRESSED', 'legacy-pending', '{}', 'PENDING', CURRENT_TIMESTAMP),
