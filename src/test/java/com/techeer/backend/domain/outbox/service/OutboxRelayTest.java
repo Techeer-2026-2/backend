@@ -21,6 +21,8 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -65,6 +67,7 @@ class OutboxRelayTest {
         relay.relay();
 
         verify(status, never()).markPublished(any());
+        verify(status, never()).markFailed(any(), any());
         verify(publisher, org.mockito.Mockito.times(1)).publish(any(), any(), any());
     }
 
@@ -73,5 +76,46 @@ class OutboxRelayTest {
         relay.cleanupPublished();
 
         verify(status).deletePublishedBefore(java.time.LocalDateTime.of(2026, 11, 25, 12, 0));
+    }
+
+    @Test
+    void 깨진_JSON을_격리하고_뒤의_정상_이벤트를_발행한다() {
+        OutboxEvent broken = row(1, 12);
+        ReflectionTestUtils.setField(broken, "payload", "{broken");
+        when(repository.findTop500ByStatusOrderByOutboxIdAsc(OutboxEvent.Status.PENDING))
+                .thenReturn(List.of(broken, row(2, 12)));
+
+        relay.relay();
+
+        verify(status).markFailed(1L, OutboxEvent.FailureReason.INVALID_JSON);
+        verify(status, never()).markPublished(1L);
+        verify(status).markPublished(2L);
+        verify(publisher, org.mockito.Mockito.times(1)).publish(any(), eq("12"), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"campaign_id\":null}", "null", "", "[]"})
+    void 캠페인_ID가_없으면_격리한다(String payload) {
+        verifyInvalidPayload(payload, OutboxEvent.FailureReason.MISSING_CAMPAIGN_ID);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"campaign_id\":0}", "{\"campaign_id\":-1}",
+            "{\"campaign_id\":1.5}", "{\"campaign_id\":\"abc\"}", "{\"campaign_id\":[]}",
+            "{\"campaign_id\":9223372036854775808}"})
+    void 올바르지_않은_캠페인_ID를_격리한다(String payload) {
+        verifyInvalidPayload(payload, OutboxEvent.FailureReason.INVALID_CAMPAIGN_ID);
+    }
+
+    private void verifyInvalidPayload(String payload, OutboxEvent.FailureReason reason) {
+        OutboxEvent broken = row(1, 12);
+        ReflectionTestUtils.setField(broken, "payload", payload);
+        when(repository.findTop500ByStatusOrderByOutboxIdAsc(OutboxEvent.Status.PENDING))
+                .thenReturn(List.of(broken));
+
+        relay.relay();
+
+        verify(status).markFailed(1L, reason);
+        verify(publisher, never()).publish(any(), any(), any());
     }
 }

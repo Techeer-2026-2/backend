@@ -23,6 +23,12 @@ public class OutboxStatusService {
     }
 
     @Transactional
+    public void markFailed(Long outboxId, OutboxEvent.FailureReason reason) {
+        outboxEventRepository.markFailed(outboxId, reason, LocalDateTime.now(clock),
+                OutboxEvent.Status.PENDING, OutboxEvent.Status.FAILED);
+    }
+
+    @Transactional
     public int deletePublishedBefore(LocalDateTime before) {
         return outboxEventRepository.deletePublishedBefore(OutboxEvent.Status.PUBLISHED, before);
     }

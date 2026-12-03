@@ -18,7 +18,7 @@
 ## 📋 배포 순서
 
 1. 운영 DB 확인 (`\d campaigns`, `\d ad_impressions`, `\d click_events`) 및 백업
-2. 운영 DB SQL 적용: `001 → 002 → 003 → 005 → 006` (004 는 이미 있는지 확인). 자세한 명령은 `운영_DB_적용_순서.md`
+2. 운영 DB SQL 적용: `001 → 002 → 003 → 005 → 006 → 007` (004 는 이미 있는지 확인). 007은 Outbox 실패 사유·시각 컬럼을 추가하므로 새 앱 배포 전에 적용한다. 자세한 명령은 `운영_DB_적용_순서.md`
 3. ClickHouse 기동 + 스키마 확인 (`src/main/resources/clickhouse/001_schema.sql`)
 4. Kafka 기동 + 토픽 2개 생성
 5. 백엔드 환경변수: `KAFKA_BOOTSTRAP_SERVERS`, `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, `JWT_SECRET`

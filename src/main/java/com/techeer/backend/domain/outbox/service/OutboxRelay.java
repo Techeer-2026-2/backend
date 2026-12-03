@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * 아웃박스 릴레이. PENDING 행을 outbox_id 순서대로 Kafka ad-impressed 에 보내고 PUBLISHED 로 바꾼다.
- * 발행이 실패하면 거기서 멈추고 남은 행은 다음 주기에 다시 보낸다 (순서를 지키기 위해 건너뛰지 않는다).
+ * 본문 오류는 FAILED로 격리한다. Kafka 전송 실패는 PENDING을 유지하고 다음 주기에 재시도한다.
  */
 @Slf4j
 @Component
@@ -32,9 +32,21 @@ public class OutboxRelay {
     @Scheduled(fixedDelayString = "${relay.outbox.interval-ms:1000}")
     public void relay() {
         for (OutboxEvent row : outboxEventRepository.findTop500ByStatusOrderByOutboxIdAsc(OutboxEvent.Status.PENDING)) {
-            String key = campaignKey(row.getPayload());
-            if (key == null) {
-                log.error("아웃박스 본문을 읽지 못해 이 행만 건너뜀: id={}", row.getOutboxId());
+            String key;
+            try {
+                JsonNode root = objectMapper.readTree(row.getPayload());
+                JsonNode campaignId = root == null ? null : root.get("campaign_id");
+                if (campaignId == null || campaignId.isNull()) {
+                    fail(row, OutboxEvent.FailureReason.MISSING_CAMPAIGN_ID);
+                    continue;
+                }
+                if (!campaignId.isIntegralNumber() || !campaignId.canConvertToLong() || campaignId.longValue() <= 0) {
+                    fail(row, OutboxEvent.FailureReason.INVALID_CAMPAIGN_ID);
+                    continue;
+                }
+                key = campaignId.asText();
+            } catch (JsonProcessingException e) {
+                fail(row, OutboxEvent.FailureReason.INVALID_JSON);
                 continue;
             }
             try {
@@ -56,13 +68,8 @@ public class OutboxRelay {
         }
     }
 
-    /** 키는 campaign_id 문자열. 읽지 못하면 null 을 돌려주고, 호출한 쪽이 그 행만 건너뛴다. */
-    private String campaignKey(String payload) {
-        try {
-            JsonNode campaignId = objectMapper.readTree(payload).get("campaign_id");
-            return campaignId == null || campaignId.isNull() ? null : campaignId.asText();
-        } catch (JsonProcessingException e) {
-            return null;
-        }
+    private void fail(OutboxEvent row, OutboxEvent.FailureReason reason) {
+        outboxStatusService.markFailed(row.getOutboxId(), reason);
+        log.error("아웃박스 본문 오류를 FAILED로 격리: id={}, reason={}", row.getOutboxId(), reason);
     }
 }
