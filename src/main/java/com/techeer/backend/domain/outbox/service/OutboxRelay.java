@@ -37,8 +37,9 @@ public class OutboxRelay {
                 log.error("아웃박스 본문을 읽지 못해 이 행만 건너뜀: id={}", row.getOutboxId());
                 continue;
             }
+            String topic = "AD_CLICKED".equals(row.getEventType()) ? EventPublisher.AD_CLICKED : EventPublisher.AD_IMPRESSED;
             try {
-                eventPublisher.publish(EventPublisher.AD_IMPRESSED, key, row.getPayload());
+                eventPublisher.publish(topic, key, row.getPayload());
             } catch (EventPublishException e) {
                 log.warn("아웃박스 발행 실패, 다음 주기에 재시도: outbox_id={}", row.getOutboxId(), e);
                 return;
