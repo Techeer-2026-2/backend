@@ -1,9 +1,11 @@
 package com.techeer.backend.domain.outbox;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
 import org.springframework.stereotype.Component;
 
 /**
@@ -22,6 +24,11 @@ public class EventPublisher {
 
     public EventPublisher(KafkaTemplate<String, String> kafkaTemplate) {
         this.kafkaTemplate = kafkaTemplate;
+    }
+
+    /** 확인을 기다리지 않고 보낸다. 결과는 호출한 쪽이 기다려서 확인한다 (릴레이 묶음 전송용). */
+    public CompletableFuture<SendResult<String, String>> sendAsync(String topic, String key, String json) {
+        return kafkaTemplate.send(topic, key, json);
     }
 
     public void publish(String topic, String key, String json) {
