@@ -25,6 +25,25 @@
 6. 프론트 #84 배포
 7. 백엔드 배포 후 확인: 배너 요청(`X-Request-Id` 포함) → 200, 같은 ID 재요청 → 같은 결과, 클릭 → 201
 
+## ⚠️ 클릭 보관 행 이관 (click_fallback → outbox) — 재전송기 삭제 전 필수
+
+클릭 재전송기가 없어진 뒤에는 `click_fallback` 에 남은 `PENDING` 행을 보낼 코드가 없습니다. 그래서 배포 전에 잔여 행을 확인하고, 있으면 아래처럼 `outbox` 로 옮깁니다.
+
+1. 잔여 행 확인 (0 이면 이관 불필요)
+```sql
+SELECT count(*) FROM click_fallback WHERE status = 'PENDING';
+```
+2. 0 이 아니면 한 트랜잭션으로 이관 (운영 DB 백업 후 실행)
+```sql
+BEGIN;
+INSERT INTO outbox (event_type, notification_id, payload, status, created_at)
+SELECT 'AD_CLICKED', notification_id, payload, 'PENDING', created_at
+FROM click_fallback WHERE status = 'PENDING';
+UPDATE click_fallback SET status = 'SENT', sent_at = now() WHERE status = 'PENDING';
+COMMIT;
+```
+3. 다시 1번 쿼리를 실행해 0 인지 확인한 뒤 배포합니다. 이관된 행은 릴레이가 1초 안에 `ad-clicked` 로 보냅니다.
+
 ## 🔁 되돌리기 (문제가 생기면)
 
 - 백엔드: 직전 이미지로 롤백
