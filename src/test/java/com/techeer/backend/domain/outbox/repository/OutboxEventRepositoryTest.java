@@ -84,7 +84,7 @@ class OutboxEventRepositoryTest {
         outboxEventRepository.flush();
 
         List<OutboxEvent> pending = outboxEventRepository
-                .findTop500ByStatusOrderByOutboxIdAsc(OutboxEvent.Status.PENDING);
+                .findTop500ByStatusAndEventTypeOrderByOutboxIdAsc(OutboxEvent.Status.PENDING, "AD_IMPRESSED");
 
         assertThat(pending).extracting(OutboxEvent::getOutboxId)
                 .containsExactly(first.getOutboxId(), second.getOutboxId());
@@ -103,7 +103,7 @@ class OutboxEventRepositoryTest {
         relay.relay();
         entityManager.clear();
         List<OutboxEvent> pending = outboxEventRepository
-                .findTop500ByStatusOrderByOutboxIdAsc(OutboxEvent.Status.PENDING);
+                .findTop500ByStatusAndEventTypeOrderByOutboxIdAsc(OutboxEvent.Status.PENDING, "AD_IMPRESSED");
         assertThat(pending).extracting(OutboxEvent::getOutboxId).containsExactly(healthy.getOutboxId());
         assertThat(outboxEventRepository.findAll().stream()
                 .filter(event -> event.getStatus() == OutboxEvent.Status.FAILED).toList())
