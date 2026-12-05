@@ -16,7 +16,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * 아웃박스 릴레이. PENDING 행을 outbox_id 순서대로 Kafka ad-impressed 에 보내고 PUBLISHED 로 바꾼다.
- * 발행이 실패하면 거기서 멈추고 남은 행은 다음 주기에 다시 보낸다 (순서를 지키기 위해 건너뛰지 않는다).
+ * 발행이 실패한 토픽은 이번 주기에서 멈추고 그 토픽의 남은 행만 다음 주기에 다시 보낸다.
+ * 다른 토픽의 행은 계속 보낸다. 같은 토픽 안에서는 순서를 지키려고 건너뛰지 않는다.
  */
 @Slf4j
 @Component
@@ -31,16 +32,26 @@ public class OutboxRelay {
 
     @Scheduled(fixedDelayString = "${relay.outbox.interval-ms:1000}")
     public void relay() {
-        for (OutboxEvent row : outboxEventRepository.findTop500ByStatusOrderByOutboxIdAsc(OutboxEvent.Status.PENDING)) {
+        relayTopic(EventPublisher.AD_IMPRESSED, "AD_IMPRESSED");
+        relayTopic(EventPublisher.AD_CLICKED, "AD_CLICKED");
+    }
+
+    /**
+     * 한 토픽의 PENDING 행을 outbox_id 순서로 보낸다. 실패하면 이 토픽만 이번 주기를 멈춘다.
+     * 토픽마다 따로 조회하므로, 한 토픽의 실패 행이 다른 토픽의 행을 가리지 않는다.
+     */
+    private void relayTopic(String topic, String eventType) {
+        for (OutboxEvent row : outboxEventRepository
+                .findTop500ByStatusAndEventTypeOrderByOutboxIdAsc(OutboxEvent.Status.PENDING, eventType)) {
             String key = campaignKey(row.getPayload());
             if (key == null) {
                 log.error("아웃박스 본문을 읽지 못해 이 행만 건너뜀: id={}", row.getOutboxId());
                 continue;
             }
             try {
-                eventPublisher.publish(EventPublisher.AD_IMPRESSED, key, row.getPayload());
+                eventPublisher.publish(topic, key, row.getPayload());
             } catch (EventPublishException e) {
-                log.warn("아웃박스 발행 실패, 다음 주기에 재시도: outbox_id={}", row.getOutboxId(), e);
+                log.warn("아웃박스 발행 실패, 이 토픽은 다음 주기에 재시도: topic={}, outbox_id={}", topic, row.getOutboxId(), e);
                 return;
             }
             outboxStatusService.markPublished(row.getOutboxId());

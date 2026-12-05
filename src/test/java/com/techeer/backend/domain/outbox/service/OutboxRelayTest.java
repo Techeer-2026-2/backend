@@ -34,7 +34,11 @@ class OutboxRelayTest {
     private final OutboxRelay relay = new OutboxRelay(repository, publisher, status, new ObjectMapper(), clock);
 
     private static OutboxEvent row(long id, long campaignId) {
-        OutboxEvent event = OutboxEvent.create("AD_IMPRESSED", "n-" + id,
+        return row(id, campaignId, "AD_IMPRESSED");
+    }
+
+    private static OutboxEvent row(long id, long campaignId, String eventType) {
+        OutboxEvent event = OutboxEvent.create(eventType, "n-" + id,
                 "{\"notification_id\":\"n-" + id + "\",\"campaign_id\":" + campaignId + "}",
                 java.time.LocalDateTime.now());
         ReflectionTestUtils.setField(event, "outboxId", id);
@@ -43,7 +47,7 @@ class OutboxRelayTest {
 
     @Test
     void 대기_행을_순서대로_발행하고_각각_발행_완료로_표시한다() {
-        when(repository.findTop500ByStatusOrderByOutboxIdAsc(OutboxEvent.Status.PENDING))
+        when(repository.findTop500ByStatusAndEventTypeOrderByOutboxIdAsc(OutboxEvent.Status.PENDING, "AD_IMPRESSED"))
                 .thenReturn(List.of(row(1, 12), row(2, 12)));
 
         relay.relay();
@@ -57,7 +61,7 @@ class OutboxRelayTest {
 
     @Test
     void 발행이_실패하면_그_행에서_멈추고_뒤의_행은_건드리지_않는다() {
-        when(repository.findTop500ByStatusOrderByOutboxIdAsc(OutboxEvent.Status.PENDING))
+        when(repository.findTop500ByStatusAndEventTypeOrderByOutboxIdAsc(OutboxEvent.Status.PENDING, "AD_IMPRESSED"))
                 .thenReturn(List.of(row(1, 12), row(2, 12), row(3, 12)));
         doThrow(new EventPublishException("끊김", null))
                 .when(publisher).publish(eq("ad-impressed"), eq("12"), any());
@@ -66,6 +70,22 @@ class OutboxRelayTest {
 
         verify(status, never()).markPublished(any());
         verify(publisher, org.mockito.Mockito.times(1)).publish(any(), any(), any());
+    }
+
+    @Test
+    void 클릭_토픽이_실패해도_노출_행은_계속_발행한다() {
+        when(repository.findTop500ByStatusAndEventTypeOrderByOutboxIdAsc(OutboxEvent.Status.PENDING, "AD_CLICKED"))
+                .thenReturn(List.of(row(1, 12, "AD_CLICKED")));
+        when(repository.findTop500ByStatusAndEventTypeOrderByOutboxIdAsc(OutboxEvent.Status.PENDING, "AD_IMPRESSED"))
+                .thenReturn(List.of(row(2, 12)));
+        doThrow(new EventPublishException("클릭 토픽 끊김", null))
+                .when(publisher).publish(eq("ad-clicked"), any(), any());
+
+        relay.relay();
+
+        verify(publisher).publish(eq("ad-impressed"), eq("12"), anyString());
+        verify(status).markPublished(2L);
+        verify(status, never()).markPublished(1L);
     }
 
     @Test

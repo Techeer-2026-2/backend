@@ -25,9 +25,33 @@
 6. 프론트 #84 배포
 7. 백엔드 배포 후 확인: 배너 요청(`X-Request-Id` 포함) → 200, 같은 ID 재요청 → 같은 결과, 클릭 → 201
 
+## ⚠️ 클릭 보관 행 이관 (click_fallback → outbox) — 재전송기 삭제 전 필수
+
+클릭 재전송기가 없어진 뒤에는 `click_fallback` 에 남은 `PENDING` 행을 보낼 코드가 없습니다. 그래서 아래 순서로 옮깁니다.
+
+1. **기존 백엔드의 클릭 쓰기를 먼저 멈춥니다.** 기존 백엔드가 도는 동안에는 확인과 이관 사이에 새 `PENDING` 행이 생길 수 있습니다. 기존 백엔드를 내리거나 클릭 API를 막은 뒤 다음 단계를 진행하세요.
+2. 잔여 행 확인 (0 이면 이관 불필요)
+```sql
+SELECT count(*) FROM click_fallback WHERE status = 'PENDING';
+```
+3. 0 이 아니면 운영 DB 백업 후 한 트랜잭션으로 이관
+```sql
+BEGIN;
+INSERT INTO outbox (event_type, notification_id, payload, status, created_at)
+SELECT 'AD_CLICKED', notification_id, payload, 'PENDING', created_at
+FROM click_fallback WHERE status = 'PENDING';
+UPDATE click_fallback SET status = 'SENT', sent_at = now() WHERE status = 'PENDING';
+COMMIT;
+```
+4. 2번 쿼리를 다시 실행해 0 인지 확인한 뒤 새 백엔드를 배포합니다.
+5. 배포 후 확인: `SELECT count(*) FROM outbox WHERE event_type = 'AD_CLICKED' AND status = 'PENDING';` 이 줄어드는지 봅니다.
+
+> 지연 안내: 릴레이는 1초 주기로 돌지만, 대기열이 많거나 Kafka가 느리면 이관된 클릭의 전송은 1초보다 늦을 수 있습니다.
+
 ## 🔁 되돌리기 (문제가 생기면)
 
 - 백엔드: 직전 이미지로 롤백
+  - **롤백 전 확인**: `SELECT count(*) FROM outbox WHERE event_type = 'AD_CLICKED' AND status = 'PENDING';` 이 0 이어야 합니다. 직전 이미지의 릴레이는 이벤트 종류를 보지 않고 모두 `ad-impressed` 로 보내므로, 0 이 아니면 클릭이 노출 토픽으로 잘못 나갑니다. 0 이 아니면 롤백하지 말고 먼저 클릭 행을 처리하세요.
 - 운영 DB: 표는 `DROP TABLE` 로 제거 가능. **005(데이터 변경)는 백업에서 복원**
 - 프론트: 직전 버전으로 롤백
 
