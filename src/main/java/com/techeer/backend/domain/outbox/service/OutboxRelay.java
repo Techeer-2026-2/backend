@@ -20,7 +20,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * 아웃박스 릴레이. PENDING 행을 outbox_id 순서대로 500건씩 묶어 카프카에 보낸다.
- * 행의 event_type 으로 토픽을 고른다 (AD_CLICKED → ad-clicked, 그 밖 → ad-impressed).
+ * 토픽(ad-impressed, ad-clicked)마다 따로 묶어서 읽고 보낸다. 한 토픽이 실패해도 다른 토픽은 계속 나간다.
  * 본문 오류는 FAILED로 격리한다. 묶음 안에서 전송이 실패하면 그 앞까지 성공한 행만 발행 완료로 바꾸고,
  * 나머지는 PENDING 으로 남겨 다음 주기에 다시 보낸다 (순서 유지).
  */
@@ -41,9 +41,17 @@ public class OutboxRelay {
 
     @Scheduled(fixedDelayString = "${relay.outbox.interval-ms:1000}")
     public void relay() {
+        relayTopic(EventPublisher.AD_IMPRESSED, "AD_IMPRESSED");
+        relayTopic(EventPublisher.AD_CLICKED, "AD_CLICKED");
+    }
+
+    /**
+     * 한 토픽의 대기 행을 묶어 보낸다. 이 토픽이 실패하면 이 토픽만 멈추고, 다른 토픽은 계속 보낸다.
+     */
+    private void relayTopic(String topic, String eventType) {
         for (int i = 0; i < MAX_BATCHES_PER_RUN; i++) {
-            List<OutboxEvent> rows = outboxEventRepository.findPendingBatch(BATCH_SIZE);
-            if (rows.isEmpty() || !publishBatch(rows)) {
+            List<OutboxEvent> rows = outboxEventRepository.findPendingBatchByEventType(eventType, BATCH_SIZE);
+            if (rows.isEmpty() || !publishBatch(topic, rows)) {
                 return;
             }
         }
@@ -52,7 +60,7 @@ public class OutboxRelay {
     /**
      * 묶음 하나를 보낸다. 모든 전송이 확인되면 true. 중간에 실패하면 앞까지 성공한 행만 발행 완료로 바꾸고 false.
      */
-    private boolean publishBatch(List<OutboxEvent> rows) {
+    private boolean publishBatch(String topic, List<OutboxEvent> rows) {
         List<Long> ids = new ArrayList<>();
         List<CompletableFuture<SendResult<String, String>>> sends = new ArrayList<>();
         for (OutboxEvent row : rows) {
@@ -61,7 +69,7 @@ public class OutboxRelay {
                 continue;
             }
             ids.add(row.getOutboxId());
-            sends.add(eventPublisher.sendAsync(topicOf(row), key, row.getPayload()));
+            sends.add(eventPublisher.sendAsync(topic, key, row.getPayload()));
         }
 
         List<Long> sentIds = new ArrayList<>();
@@ -90,10 +98,6 @@ public class OutboxRelay {
         if (deleted > 0) {
             log.info("발행 완료 아웃박스 행 정리: {}건", deleted);
         }
-    }
-
-    private static String topicOf(OutboxEvent row) {
-        return "AD_CLICKED".equals(row.getEventType()) ? EventPublisher.AD_CLICKED : EventPublisher.AD_IMPRESSED;
     }
 
     /** 키(campaign_id)를 읽는다. 본문이 잘못됐으면 FAILED 로 격리하고 null 을 돌려준다. */

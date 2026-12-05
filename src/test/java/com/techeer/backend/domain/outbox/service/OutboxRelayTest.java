@@ -51,7 +51,7 @@ class OutboxRelayTest {
 
     @Test
     void 대기_행을_묶어_보내고_성공한_행을_한번에_발행_완료로_표시한다() {
-        when(repository.findPendingBatch(500)).thenReturn(List.of(row(1, 12), row(2, 12)), List.of());
+        when(repository.findPendingBatchByEventType("AD_IMPRESSED", 500)).thenReturn(List.of(row(1, 12), row(2, 12)), List.of());
         when(publisher.sendAsync(eq("ad-impressed"), eq("12"), anyString())).thenReturn(sent());
 
         relay.relay();
@@ -62,7 +62,7 @@ class OutboxRelayTest {
 
     @Test
     void 클릭_행은_ad_clicked_토픽으로_보낸다() {
-        when(repository.findPendingBatch(500)).thenReturn(List.of(
+        when(repository.findPendingBatchByEventType("AD_CLICKED", 500)).thenReturn(List.of(
                 row(1, "AD_CLICKED", "{\"notification_id\":\"n-1\",\"campaign_id\":12}")), List.of());
         when(publisher.sendAsync(eq("ad-clicked"), eq("12"), anyString())).thenReturn(sent());
 
@@ -74,7 +74,7 @@ class OutboxRelayTest {
 
     @Test
     void 묶음_중간에_실패하면_앞의_성공한_행까지만_발행_완료로_표시하고_멈춘다() {
-        when(repository.findPendingBatch(500)).thenReturn(List.of(row(1, 12), row(2, 12), row(3, 12)), List.of());
+        when(repository.findPendingBatchByEventType("AD_IMPRESSED", 500)).thenReturn(List.of(row(1, 12), row(2, 12), row(3, 12)), List.of());
         when(publisher.sendAsync(eq("ad-impressed"), eq("12"), anyString()))
                 .thenReturn(sent())
                 .thenReturn(CompletableFuture.failedFuture(new RuntimeException("끊김")))
@@ -85,7 +85,23 @@ class OutboxRelayTest {
         verify(status).markPublishedAll(List.of(1L));
         verify(status, never()).markPublishedAll(List.of(1L, 2L, 3L));
         // 실패 뒤에는 다음 묶음을 읽지 않는다 (순서 유지)
-        verify(repository, times(1)).findPendingBatch(500);
+        verify(repository, times(1)).findPendingBatchByEventType("AD_IMPRESSED", 500);
+    }
+
+    @Test
+    void 클릭_토픽이_실패해도_노출_행은_계속_발행한다() {
+        when(repository.findPendingBatchByEventType("AD_CLICKED", 500))
+                .thenReturn(List.of(row(1, "AD_CLICKED", "{\"notification_id\":\"n-1\",\"campaign_id\":12}")), List.of());
+        when(repository.findPendingBatchByEventType("AD_IMPRESSED", 500)).thenReturn(List.of(row(2, 12)), List.of());
+        when(publisher.sendAsync(eq("ad-clicked"), eq("12"), anyString()))
+                .thenReturn(CompletableFuture.failedFuture(new RuntimeException("클릭 토픽 끊김")));
+        when(publisher.sendAsync(eq("ad-impressed"), eq("12"), anyString())).thenReturn(sent());
+
+        relay.relay();
+
+        verify(publisher).sendAsync(eq("ad-impressed"), eq("12"), anyString());
+        verify(status).markPublishedAll(List.of(2L));
+        verify(status, never()).markPublishedAll(List.of(1L));
     }
 
     @Test
@@ -99,7 +115,7 @@ class OutboxRelayTest {
     void 깨진_JSON_행은_격리하고_나머지_정상_행은_보낸다() {
         OutboxEvent broken = row(1, 12);
         ReflectionTestUtils.setField(broken, "payload", "{broken");
-        when(repository.findPendingBatch(500)).thenReturn(List.of(broken, row(2, 12)), List.of());
+        when(repository.findPendingBatchByEventType("AD_IMPRESSED", 500)).thenReturn(List.of(broken, row(2, 12)), List.of());
         when(publisher.sendAsync(eq("ad-impressed"), eq("12"), anyString())).thenReturn(sent());
 
         relay.relay();
@@ -126,7 +142,7 @@ class OutboxRelayTest {
     private void verifyInvalidPayload(String payload, OutboxEvent.FailureReason reason) {
         OutboxEvent broken = row(1, 12);
         ReflectionTestUtils.setField(broken, "payload", payload);
-        when(repository.findPendingBatch(500)).thenReturn(List.of(broken), List.of());
+        when(repository.findPendingBatchByEventType("AD_IMPRESSED", 500)).thenReturn(List.of(broken), List.of());
 
         relay.relay();
 

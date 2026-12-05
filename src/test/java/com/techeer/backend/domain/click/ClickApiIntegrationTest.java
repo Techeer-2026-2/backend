@@ -1,28 +1,20 @@
 package com.techeer.backend.domain.click;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.contains;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.techeer.backend.TestcontainersConfiguration;
-import com.techeer.backend.domain.click.entity.ClickFallback;
 import com.techeer.backend.domain.click.repository.ClickEventRepository;
-import com.techeer.backend.domain.click.repository.ClickFallbackRepository;
-import com.techeer.backend.domain.click.service.ClickFallbackService;
 import com.techeer.backend.domain.impression.entity.AdImpression;
 import com.techeer.backend.domain.impression.repository.AdImpressionRepository;
-import com.techeer.backend.domain.outbox.EventPublishException;
 import com.techeer.backend.domain.outbox.EventPublisher;
+import com.techeer.backend.domain.outbox.entity.OutboxEvent;
+import com.techeer.backend.domain.outbox.repository.OutboxEventRepository;
 import com.techeer.backend.domain.stats.repository.CampaignStatsRepository;
 import java.time.LocalDateTime;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -33,13 +25,12 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.RequestBuilder;
 
 /**
- * POST /api/v1/clicks 를 검증한다. 클릭은 DB 에 쓰지 않고 Kafka ad-clicked 로 보내므로
- * Kafka 발행은 목으로 바꿔 호출 내용을 확인한다 (실제 Kafka 동작은 EventPublisherTest 와 통합 테스트에서 본다).
+ * POST /api/v1/clicks 를 검증한다. 클릭은 요청 안에서 아웃박스 행 1건만 쓰고, 카프카 전송은 릴레이가 한다.
+ * 릴레이 발행은 목으로 바꿔 실제 카프카 없이 돌린다 (토픽 선택은 OutboxRelayTest 에서 본다).
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -62,26 +53,23 @@ class ClickApiIntegrationTest {
     @Autowired
     private CampaignStatsRepository campaignStatsRepository;
 
+    @Autowired
+    private OutboxEventRepository outboxEventRepository;
+
     @MockitoBean
     private EventPublisher eventPublisher;
 
-    @MockitoSpyBean
-    private ClickFallbackService clickFallbackService;
-
-    @Autowired
-    private ClickFallbackRepository clickFallbackRepository;
-
     @AfterEach
     void tearDown() {
+        outboxEventRepository.deleteAll();
         clickEventRepository.deleteAll();
         campaignStatsRepository.deleteAll();
         adImpressionRepository.deleteAll();
-        clickFallbackRepository.deleteAll();
     }
 
     @Test
-    @DisplayName("클릭은 201 로 응답하고 ad-clicked 에 같은 키로 보낸다")
-    void clickIsPublishedAndAcceptedWithCreated() throws Exception {
+    @DisplayName("클릭은 201 로 응답하고 AD_CLICKED 아웃박스 행으로 남는다")
+    void clickIsStoredInOutboxAndAcceptedWithCreated() throws Exception {
         saveImpression(NOTIFICATION_ID);
 
         mockMvc.perform(clickRequest(NOTIFICATION_ID))
@@ -90,24 +78,27 @@ class ClickApiIntegrationTest {
                 .andExpect(jsonPath("$.campaignId").value(CAMPAIGN_ID))
                 .andExpect(jsonPath("$.clickId").doesNotExist());
 
-        verify(eventPublisher).publish(eq("ad-clicked"), eq(String.valueOf(CAMPAIGN_ID)),
-                contains("\"notification_id\":\"" + NOTIFICATION_ID + "\""));
+        List<OutboxEvent> rows = outboxEventRepository.findAll();
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0).getEventType()).isEqualTo("AD_CLICKED");
+        assertThat(rows.get(0).getNotificationId()).isEqualTo(NOTIFICATION_ID);
+        assertThat(rows.get(0).getPayload()).contains("\"campaign_id\":" + CAMPAIGN_ID);
     }
 
     @Test
-    @DisplayName("같은 클릭이 다시 와도 201 이고 중복 제거 없이 다시 보낸다 (재계산이 정리)")
+    @DisplayName("같은 클릭이 다시 와도 201 이고 중복 제거 없이 행을 다시 남긴다 (재계산이 정리)")
     void duplicateClickIsAcceptedAgain() throws Exception {
         saveImpression(NOTIFICATION_ID);
 
         mockMvc.perform(clickRequest(NOTIFICATION_ID)).andExpect(status().isCreated());
         mockMvc.perform(clickRequest(NOTIFICATION_ID)).andExpect(status().isCreated());
 
-        verify(eventPublisher, times(2)).publish(any(), any(), any());
+        assertThat(outboxEventRepository.findAll()).hasSize(2);
     }
 
     @Test
-    @DisplayName("클릭은 DB 에 행을 만들지 않고 캠페인 클릭 수도 올리지 않는다")
-    void clickDoesNotWriteToDatabase() throws Exception {
+    @DisplayName("클릭은 클릭 기록 표와 캠페인 클릭 수를 건드리지 않는다")
+    void clickDoesNotWriteToClickTables() throws Exception {
         saveImpression(NOTIFICATION_ID);
 
         mockMvc.perform(clickRequest(NOTIFICATION_ID)).andExpect(status().isCreated());
@@ -117,12 +108,12 @@ class ClickApiIntegrationTest {
     }
 
     @Test
-    @DisplayName("없는 notificationId 는 404 이고 아무것도 보내지 않는다")
+    @DisplayName("없는 notificationId 는 404 이고 아웃박스에 아무것도 남지 않는다")
     void unknownNotificationReturnsNotFound() throws Exception {
         mockMvc.perform(clickRequest("no-such-notification"))
                 .andExpect(status().isNotFound());
 
-        verify(eventPublisher, never()).publish(any(), any(), any());
+        assertThat(outboxEventRepository.findAll()).isEmpty();
     }
 
     @Test
@@ -130,33 +121,6 @@ class ClickApiIntegrationTest {
     void blankNotificationReturnsBadRequest() throws Exception {
         mockMvc.perform(clickRequest(""))
                 .andExpect(status().isBadRequest());
-    }
-
-    @Test
-    @DisplayName("Kafka 전송이 실패하면 202 로 응답하고 실패 표에 보관한다")
-    void publishFailureIsStoredAndAccepted() throws Exception {
-        saveImpression(NOTIFICATION_ID);
-        doThrow(new EventPublishException("끊김", null)).when(eventPublisher).publish(any(), any(), any());
-
-        mockMvc.perform(clickRequest(NOTIFICATION_ID))
-                .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.notificationId").value(NOTIFICATION_ID));
-
-        assertThat(clickFallbackRepository.findTop500ByStatusOrderByFallbackIdAsc(ClickFallback.Status.PENDING))
-                .hasSize(1);
-        assertThat(clickFallbackRepository.findAll().get(0).getNotificationId()).isEqualTo(NOTIFICATION_ID);
-    }
-
-    @Test
-    @DisplayName("전송도 보관도 실패하면 503 CLICK_PUBLISH_FAILED")
-    void publishAndStoreFailureReturnsServiceUnavailable() throws Exception {
-        saveImpression(NOTIFICATION_ID);
-        doThrow(new EventPublishException("끊김", null)).when(eventPublisher).publish(any(), any(), any());
-        doThrow(new RuntimeException("DB 도 안 됨")).when(clickFallbackService).save(any(), any());
-
-        mockMvc.perform(clickRequest(NOTIFICATION_ID))
-                .andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.code").value("CLICK_PUBLISH_FAILED"));
     }
 
     private void saveImpression(String notificationId) {

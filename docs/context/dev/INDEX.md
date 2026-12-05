@@ -10,3 +10,4 @@
 | [2026-11-23-loadtest-skeleton](loadtest/2026-11-23-loadtest-skeleton.md) | 제안 | 부하 테스트는 같은 PostgreSQL 안의 별도 DB 에 고정 시드를 넣고 local,loadtest 프로필로 측정한다 |
 | [2026-11-26-ad-archive-offsets](recompute/2026-11-26-ad-archive-offsets.md) | 제안 | Kafka poll 스레드가 배치 저장과 오프셋 커밋을 순서대로 실행한다 |
 | [2026-12-04-relay-batch](outbox/2026-12-04-relay-batch.md) | 제안 | 아웃박스 릴레이는 대기 행 조회 인덱스와 500건 묶음 전송으로 따라잡는다 |
+| [2026-12-04-click-outbox](outbox/2026-12-04-click-outbox.md) | 제안 | 클릭을 요청 안에서 아웃박스 행으로 남기고 릴레이가 ad-clicked 로 보내며, 카프카 직접 발행과 실패 보관 경로를 없앤다 |

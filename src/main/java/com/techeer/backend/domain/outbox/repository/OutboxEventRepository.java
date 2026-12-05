@@ -21,6 +21,10 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, Long> 
     @Query(value = "select * from outbox where status = 'PENDING' order by outbox_id limit :limit", nativeQuery = true)
     List<OutboxEvent> findPendingBatch(@Param("limit") int limit);
 
+    /** 이벤트 종류별 대기 행을 id 순으로 최대 limit 건. 토픽마다 따로 읽어서 한 토픽이 막혀도 다른 토픽은 나간다. */
+    @Query(value = "select * from outbox where status = 'PENDING' and event_type = :eventType order by outbox_id limit :limit", nativeQuery = true)
+    List<OutboxEvent> findPendingBatchByEventType(@Param("eventType") String eventType, @Param("limit") int limit);
+
     /** 묶음 발행 완료 처리. 아직 PENDING 인 행만 바꾼다. */
     @Modifying
     @Query("update OutboxEvent o set o.status = :published, o.publishedAt = :now where o.outboxId in :ids and o.status = :pending")

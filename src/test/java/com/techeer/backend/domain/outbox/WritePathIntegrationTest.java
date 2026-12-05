@@ -13,7 +13,6 @@ import com.techeer.backend.domain.banner.service.BannerService;
 import com.techeer.backend.domain.campaign.entity.Campaign;
 import com.techeer.backend.domain.campaign.entity.CampaignStatus;
 import com.techeer.backend.domain.campaign.repository.CampaignRepository;
-import com.techeer.backend.domain.click.repository.ClickFallbackRepository;
 import com.techeer.backend.domain.impression.repository.AdImpressionRepository;
 import com.techeer.backend.domain.outbox.entity.OutboxEvent;
 import com.techeer.backend.domain.outbox.repository.OutboxEventRepository;
@@ -89,8 +88,6 @@ class WritePathIntegrationTest {
     @Autowired
     private AdImpressionRepository adImpressionRepository;
     @Autowired
-    private ClickFallbackRepository clickFallbackRepository;
-    @Autowired
     private CampaignRepository campaignRepository;
     @Autowired
     private CampaignStatsRepository campaignStatsRepository;
@@ -119,7 +116,6 @@ class WritePathIntegrationTest {
     @AfterEach
     void tearDown() {
         outboxEventRepository.deleteAll();
-        clickFallbackRepository.deleteAll();
         jdbcTemplate.update("DELETE FROM banner_requests");
         adImpressionRepository.deleteAll();
         campaignStatsRepository.deleteAll();
