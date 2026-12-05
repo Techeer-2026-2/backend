@@ -20,7 +20,9 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class OutboxEvent {
 
-    public enum Status { PENDING, PUBLISHED }
+    public enum Status { PENDING, PUBLISHED, FAILED }
+
+    public enum FailureReason { INVALID_JSON, MISSING_CAMPAIGN_ID, INVALID_CAMPAIGN_ID }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -45,6 +47,13 @@ public class OutboxEvent {
 
     @Column(name = "published_at")
     private LocalDateTime publishedAt;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "failure_reason", length = 64)
+    private FailureReason failureReason;
+
+    @Column(name = "failed_at")
+    private LocalDateTime failedAt;
 
     private OutboxEvent(String eventType, String notificationId, String payload, LocalDateTime createdAt) {
         this.eventType = eventType;

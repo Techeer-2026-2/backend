@@ -13,6 +13,19 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, Long> 
     /** 미발행 행을 outbox_id 순으로 최대 500건. 발행 순서를 맞추기 위해 id 순서를 쓴다. */
     List<OutboxEvent> findTop500ByStatusOrderByOutboxIdAsc(OutboxEvent.Status status);
 
+    /** 재시도나 동시 호출에서도 이미 발행된 기록의 상태를 덮어쓰지 않는다. */
+    @Modifying
+    @Query("""
+            update OutboxEvent o
+            set o.status = :failed, o.failureReason = :reason, o.failedAt = :failedAt
+            where o.outboxId = :id and o.status = :pending
+            """)
+    int markFailed(@Param("id") Long id,
+            @Param("reason") OutboxEvent.FailureReason reason,
+            @Param("failedAt") LocalDateTime failedAt,
+            @Param("pending") OutboxEvent.Status pending,
+            @Param("failed") OutboxEvent.Status failed);
+
     /** 이벤트 종류별 미발행 행을 outbox_id 순으로 최대 500건. 한 토픽이 막혀도 다른 토픽의 행은 조회된다. */
     List<OutboxEvent> findTop500ByStatusAndEventTypeOrderByOutboxIdAsc(OutboxEvent.Status status, String eventType);
 

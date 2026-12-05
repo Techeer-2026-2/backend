@@ -16,8 +16,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * 아웃박스 릴레이. PENDING 행을 outbox_id 순서대로 Kafka ad-impressed 에 보내고 PUBLISHED 로 바꾼다.
- * 발행이 실패한 토픽은 이번 주기에서 멈추고 그 토픽의 남은 행만 다음 주기에 다시 보낸다.
- * 다른 토픽의 행은 계속 보낸다. 같은 토픽 안에서는 순서를 지키려고 건너뛰지 않는다.
+ * 본문 오류는 FAILED로 격리한다. Kafka 전송 실패는 PENDING을 유지하고 다음 주기에 재시도한다.
+ * 토픽마다 따로 조회하므로 한 토픽의 실패가 다른 토픽을 막지 않는다. 같은 토픽 안에서는 순서를 지키려고 건너뛰지 않는다.
  */
 @Slf4j
 @Component
@@ -37,15 +37,27 @@ public class OutboxRelay {
     }
 
     /**
-     * 한 토픽의 PENDING 행을 outbox_id 순서로 보낸다. 실패하면 이 토픽만 이번 주기를 멈춘다.
-     * 토픽마다 따로 조회하므로, 한 토픽의 실패 행이 다른 토픽의 행을 가리지 않는다.
+     * 한 토픽의 PENDING 행을 outbox_id 순서로 보낸다. 본문이 잘못된 행은 FAILED 로 격리하고 계속 간다.
+     * Kafka 발행이 실패하면 이 토픽만 이번 주기를 멈추고, 그 행은 PENDING 으로 남아 다음 주기에 다시 보낸다.
      */
     private void relayTopic(String topic, String eventType) {
         for (OutboxEvent row : outboxEventRepository
                 .findTop500ByStatusAndEventTypeOrderByOutboxIdAsc(OutboxEvent.Status.PENDING, eventType)) {
-            String key = campaignKey(row.getPayload());
-            if (key == null) {
-                log.error("아웃박스 본문을 읽지 못해 이 행만 건너뜀: id={}", row.getOutboxId());
+            String key;
+            try {
+                JsonNode root = objectMapper.readTree(row.getPayload());
+                JsonNode campaignId = root == null ? null : root.get("campaign_id");
+                if (campaignId == null || campaignId.isNull()) {
+                    fail(row, OutboxEvent.FailureReason.MISSING_CAMPAIGN_ID);
+                    continue;
+                }
+                if (!campaignId.isIntegralNumber() || !campaignId.canConvertToLong() || campaignId.longValue() <= 0) {
+                    fail(row, OutboxEvent.FailureReason.INVALID_CAMPAIGN_ID);
+                    continue;
+                }
+                key = campaignId.asText();
+            } catch (JsonProcessingException e) {
+                fail(row, OutboxEvent.FailureReason.INVALID_JSON);
                 continue;
             }
             try {
@@ -67,13 +79,8 @@ public class OutboxRelay {
         }
     }
 
-    /** 키는 campaign_id 문자열. 읽지 못하면 null 을 돌려주고, 호출한 쪽이 그 행만 건너뛴다. */
-    private String campaignKey(String payload) {
-        try {
-            JsonNode campaignId = objectMapper.readTree(payload).get("campaign_id");
-            return campaignId == null || campaignId.isNull() ? null : campaignId.asText();
-        } catch (JsonProcessingException e) {
-            return null;
-        }
+    private void fail(OutboxEvent row, OutboxEvent.FailureReason reason) {
+        outboxStatusService.markFailed(row.getOutboxId(), reason);
+        log.error("아웃박스 본문 오류를 FAILED로 격리: id={}, reason={}", row.getOutboxId(), reason);
     }
 }
