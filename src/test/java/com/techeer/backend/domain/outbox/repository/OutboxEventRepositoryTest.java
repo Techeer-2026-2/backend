@@ -3,6 +3,7 @@ package com.techeer.backend.domain.outbox.repository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -20,6 +21,7 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -84,27 +86,28 @@ class OutboxEventRepositoryTest {
         outboxEventRepository.flush();
 
         List<OutboxEvent> pending = outboxEventRepository
-                .findTop500ByStatusAndEventTypeOrderByOutboxIdAsc(OutboxEvent.Status.PENDING, "AD_IMPRESSED");
+                .findTop500ByStatusOrderByOutboxIdAsc(OutboxEvent.Status.PENDING);
 
         assertThat(pending).extracting(OutboxEvent::getOutboxId)
                 .containsExactly(first.getOutboxId(), second.getOutboxId());
     }
 
     @Test
-    void 깨진_500건을_격리한_다음_주기에_정상_기록을_발행한다() {
+    void 깨진_500건을_격리한_뒤_같은_주기에_정상_기록을_발행한다() {
         for (int i = 0; i < 500; i++) {
             outboxEventRepository.save(OutboxEvent.create("AD_IMPRESSED", "broken-" + i, "{broken", NOW));
         }
         OutboxEvent healthy = outboxEventRepository.saveAndFlush(
                 OutboxEvent.create("AD_IMPRESSED", "healthy", "{\"campaign_id\":12}", NOW));
         EventPublisher publisher = mock(EventPublisher.class);
+        when(publisher.sendAsync(any(), any(), any())).thenReturn(CompletableFuture.completedFuture(null));
         OutboxRelay relay = new OutboxRelay(outboxEventRepository, publisher, statusService, new ObjectMapper(), clock);
 
         relay.relay();
         entityManager.clear();
         List<OutboxEvent> pending = outboxEventRepository
-                .findTop500ByStatusAndEventTypeOrderByOutboxIdAsc(OutboxEvent.Status.PENDING, "AD_IMPRESSED");
-        assertThat(pending).extracting(OutboxEvent::getOutboxId).containsExactly(healthy.getOutboxId());
+                .findTop500ByStatusOrderByOutboxIdAsc(OutboxEvent.Status.PENDING);
+        assertThat(pending).isEmpty();
         assertThat(outboxEventRepository.findAll().stream()
                 .filter(event -> event.getStatus() == OutboxEvent.Status.FAILED).toList())
                 .hasSize(500).allSatisfy(event -> {
@@ -114,9 +117,8 @@ class OutboxEventRepositoryTest {
                 });
 
         relay.relay();
-        relay.relay();
         entityManager.clear();
-        verify(publisher, times(1)).publish(any(), any(), any());
+        verify(publisher, times(1)).sendAsync(any(), any(), any());
         assertThat(outboxEventRepository.findById(healthy.getOutboxId()).orElseThrow().getStatus())
                 .isEqualTo(OutboxEvent.Status.PUBLISHED);
     }
