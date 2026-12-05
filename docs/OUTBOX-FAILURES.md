@@ -22,6 +22,11 @@ FROM outbox WHERE status = 'FAILED' ORDER BY outbox_id;
 
 로그에 원본 본문을 출력하지 않는다. DB 접근 권한이 있는 담당자가 개별 행을 조사한다.
 재처리 시 대상 ID 하나를 지정해 행을 잠그고 본문을 수정한 뒤 PENDING으로 돌린다.
+재처리 전에 아래를 먼저 확인한다.
+- 이벤트 종류(`AD_IMPRESSED`, `AD_CLICKED`)별 필수 필드: `notification_id`, `campaign_id`(양의 정수), `event_at`(형식 `yyyy-MM-dd HH:mm:ss`). 그 밖의 필드는 같은 종류의 정상 행과 비교해 확인한다.
+- 복구할 값을 확인할 수 없으면 본문을 발행하거나 PENDING으로 바꾸지 않는다. 행은 FAILED로 남기고 사유를 기록한다.
+- 원본 보관 소비자(`raw.enabled=true`)가 켜진 환경에서 `event_at`이 없으면 같은 Kafka 배치를 반복 실패하므로, 재처리 본문에는 반드시 `event_at`을 넣는다.
+
 아래 매개변수에는 확인한 실제 값을 바인딩한다. notification_id를 바꾸면 중복 집계될 수 있다.
 
 ```sql
